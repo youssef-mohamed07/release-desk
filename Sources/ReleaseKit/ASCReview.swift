@@ -39,16 +39,16 @@ public let editableVersionStates: Set<String> = [
 ]
 
 extension ASCClient {
-    public func createVersion(appID: String, version: String) async throws -> ASCVersion {
+    public func createVersion(appID: String, version: String, platform: String = "IOS") async throws -> ASCVersion {
         let r = try await send("POST", "/v1/appStoreVersions", body: [
             "data": [
                 "type": "appStoreVersions",
-                "attributes": ["platform": "IOS", "versionString": .string(version)],
+                "attributes": ["platform": .string(platform), "versionString": .string(version)],
                 "relationships": ["app": ["data": ["type": "apps", "id": .string(appID)]]],
             ],
         ])
         let d = r["data"], a = d["attributes"]
-        return ASCVersion(id: d["id"].string ?? "", version: a["versionString"].string ?? version, platform: "IOS",
+        return ASCVersion(id: d["id"].string ?? "", version: a["versionString"].string ?? version, platform: platform,
                           state: a["appVersionState"].string ?? a["appStoreState"].string ?? "PREPARE_FOR_SUBMISSION",
                           created: a["createdDate"].date, releaseType: a["releaseType"].string)
     }
@@ -138,18 +138,20 @@ extension ASCClient {
 
     /// The App Store version to write What's New into: the editable one with
     /// this version string, created when there is none.
-    public func editableVersion(appID: String, version: String) async throws -> (version: ASCVersion, created: Bool) {
-        if let v = try await versions(appID: appID).first(where: { $0.version == version && $0.platform == "IOS" && editableVersionStates.contains($0.state) }) {
+    public func editableVersion(appID: String, version: String, platform: String = "IOS") async throws -> (version: ASCVersion, created: Bool) {
+        if let v = try await versions(appID: appID).first(where: { $0.version == version && $0.platform == platform && editableVersionStates.contains($0.state) }) {
             return (v, false)
         }
-        return (try await createVersion(appID: appID, version: version), true)
+        return (try await createVersion(appID: appID, version: version, platform: platform), true)
     }
 
     /// Whether the app has been on the App Store before (What's New only applies then).
-    public func hasShipped(appID: String) async throws -> Bool {
-        try await send("GET", "/v1/apps/\(appID)/appStoreVersions", query: [
+    public func hasShipped(appID: String, platform: String? = nil) async throws -> Bool {
+        var query = [
             "filter[appStoreState]": "READY_FOR_SALE,REPLACED_WITH_NEW_VERSION,REMOVED_FROM_SALE,DEVELOPER_REMOVED_FROM_SALE", "limit": "1",
-        ])["data"].array.isEmpty == false
+        ]
+        if let platform { query["filter[platform]"] = platform }
+        return try await send("GET", "/v1/apps/\(appID)/appStoreVersions", query: query)["data"].array.isEmpty == false
     }
 
     /// Writes What's New for each language of an App Store version, adding the
@@ -188,14 +190,14 @@ extension ASCClient {
     }
 
     /// Puts the version in a review submission (reusing an open one) and submits it.
-    public func submitForReview(appID: String, versionID: String) async throws -> ReviewSubmission {
+    public func submitForReview(appID: String, versionID: String, platform: String = "IOS") async throws -> ReviewSubmission {
         let open = try await reviewSubmissions(appID: appID).first { $0.state == "READY_FOR_REVIEW" }
         let submissionID: String
         if let open {
             submissionID = open.id
         } else {
             let r = try await send("POST", "/v1/reviewSubmissions", body: [
-                "data": ["type": "reviewSubmissions", "attributes": ["platform": "IOS"],
+                "data": ["type": "reviewSubmissions", "attributes": ["platform": .string(platform)],
                          "relationships": ["app": ["data": ["type": "apps", "id": .string(appID)]]]],
             ])
             submissionID = r["data"]["id"].string ?? ""

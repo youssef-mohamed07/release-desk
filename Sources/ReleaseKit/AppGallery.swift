@@ -110,15 +110,17 @@ public actor AppGalleryClient {
         }
     }
 
-    /// App IDs and names for package names (50 at a time).
+    /// App IDs and names for package names. One request per package: the list a
+    /// batch returns is not guaranteed to be in the order asked, and matching by
+    /// position gave one app the id (and so the name) of another.
     public func appIDs(packages: [String]) async throws -> [String: (appID: String, name: String)] {
         var out: [String: (appID: String, name: String)] = [:]
-        for chunk in stride(from: 0, to: packages.count, by: 50).map({ Array(packages[$0..<min($0 + 50, packages.count)]) }) {
-            let r = try await send("GET", "/publish/v2/appid-list", query: ["packageName": chunk.joined(separator: ",")])
-            // The list keeps the order of the request.
-            for (i, item) in r["appids"].array.enumerated() where i < chunk.count {
-                if let id = item["value"].string { out[chunk[i]] = (id, item["key"].string ?? chunk[i]) }
-            }
+        for package in packages {
+            let r = try await send("GET", "/publish/v2/appid-list", query: ["packageName": package])
+            let items = r["appids"].array
+            // Prefer the entry that names this package; a single answer is this package's.
+            let item = items.first { $0["key"].string == package } ?? (items.count == 1 ? items[0] : nil)
+            if let item, let id = item["value"].string { out[package] = (id, package) }
         }
         return out
     }
