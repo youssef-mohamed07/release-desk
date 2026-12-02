@@ -7,6 +7,8 @@ public struct FlutterProject: Sendable, Hashable {
     public let version: String
     public let buildNumber: Int
     public let iosBundleID: String?
+    /// From macos/Runner/Configs/AppInfo.xcconfig; nil when the project has no macOS app.
+    public let macosBundleID: String?
     public let androidPackage: String?
     public let hasExportOptions: Bool
     public let hasEntitlements: Bool
@@ -30,6 +32,9 @@ public struct FlutterProject: Sendable, Hashable {
         let ids = pbx.map { allMatches(#"PRODUCT_BUNDLE_IDENTIFIER = "?([^";]+)"?;"#, in: $0) } ?? []
         let bundle = ids.filter { !$0.contains("Tests") && !$0.contains("$(") }.min(by: { $0.count < $1.count })
 
+        let macConfig = try? String(contentsOf: root.appendingPathComponent("macos/Runner/Configs/AppInfo.xcconfig"), encoding: .utf8)
+        let macBundle = macConfig.flatMap { firstMatch(#"(?m)^PRODUCT_BUNDLE_IDENTIFIER\s*=\s*(\S+)"#, in: $0) }
+
         var package: String?
         for f in ["android/app/build.gradle.kts", "android/app/build.gradle"] {
             if let g = try? String(contentsOf: root.appendingPathComponent(f), encoding: .utf8),
@@ -39,7 +44,7 @@ public struct FlutterProject: Sendable, Hashable {
             }
         }
         let fm = FileManager.default
-        return FlutterProject(root: root, name: name, version: version, buildNumber: number, iosBundleID: bundle,
+        return FlutterProject(root: root, name: name, version: version, buildNumber: number, iosBundleID: bundle, macosBundleID: macBundle,
                               androidPackage: package,
                               hasExportOptions: fm.fileExists(atPath: root.appendingPathComponent(recipe.exportOptions).path),
                               hasEntitlements: fm.fileExists(atPath: root.appendingPathComponent(recipe.entitlements).path),
