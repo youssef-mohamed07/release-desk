@@ -31,7 +31,9 @@ guard let command = args.first else {
 // The GitHub Actions workflow for cloud builds: rdesk workflow [--dir mobile] [--team TEAMID] [--flutter 3.x]
 if command == "workflow" {
     let target: CloudTarget = args.contains("--android") ? .android : args.contains("--windows") ? .windows : .ios
-    print(target.yaml(projectDir: option("--dir") ?? ".", recipe: IOSRecipe(), teamID: option("--team"), flutterVersion: option("--flutter")))
+    let dir = option("--dir") ?? "."
+    print(target.yaml(projectDir: dir, recipe: IOSRecipe(), teamID: option("--team"), flutterVersion: option("--flutter"),
+                      extensionEntitlements: FlutterProject.entitlementsByBundleID(in: URL(fileURLWithPath: dir))))
     exit(0)
 }
 

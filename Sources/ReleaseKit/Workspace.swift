@@ -150,6 +150,8 @@ public struct IOSRecipe: Codable, Hashable, Sendable {
     public var msRollout: Int?
     /// iOS: "github" to build on GitHub Actions instead of this Mac.
     public var buildOn: String?
+    /// Apple builds: "macos" to ship the macOS app instead of the iOS one.
+    public var applePlatform: String?
     /// Android: "github" to build the app bundle on GitHub Actions.
     public var androidBuildOn: String?
     /// Android: the track and status used last time.

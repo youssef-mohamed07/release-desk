@@ -7,6 +7,8 @@ public struct FlutterProject: Sendable, Hashable {
     public let version: String
     public let buildNumber: Int
     public let iosBundleID: String?
+    /// From macos/Runner/Configs/AppInfo.xcconfig; nil when the project has no macOS app.
+    public let macosBundleID: String?
     public let androidPackage: String?
     public let hasExportOptions: Bool
     public let hasEntitlements: Bool
@@ -30,6 +32,9 @@ public struct FlutterProject: Sendable, Hashable {
         let ids = pbx.map { allMatches(#"PRODUCT_BUNDLE_IDENTIFIER = "?([^";]+)"?;"#, in: $0) } ?? []
         let bundle = ids.filter { !$0.contains("Tests") && !$0.contains("$(") }.min(by: { $0.count < $1.count })
 
+        let macConfig = try? String(contentsOf: root.appendingPathComponent("macos/Runner/Configs/AppInfo.xcconfig"), encoding: .utf8)
+        let macBundle = macConfig.flatMap { firstMatch(#"(?m)^PRODUCT_BUNDLE_IDENTIFIER\s*=\s*(\S+)"#, in: $0) }
+
         var package: String?
         for f in ["android/app/build.gradle.kts", "android/app/build.gradle"] {
             if let g = try? String(contentsOf: root.appendingPathComponent(f), encoding: .utf8),
@@ -39,11 +44,32 @@ public struct FlutterProject: Sendable, Hashable {
             }
         }
         let fm = FileManager.default
-        return FlutterProject(root: root, name: name, version: version, buildNumber: number, iosBundleID: bundle,
+        return FlutterProject(root: root, name: name, version: version, buildNumber: number, iosBundleID: bundle, macosBundleID: macBundle,
                               androidPackage: package,
                               hasExportOptions: fm.fileExists(atPath: root.appendingPathComponent(recipe.exportOptions).path),
                               hasEntitlements: fm.fileExists(atPath: root.appendingPathComponent(recipe.entitlements).path),
                               hasUploadKey: fm.fileExists(atPath: root.appendingPathComponent("android/key.properties").path))
+    }
+
+    /// The entitlements file of every target that has one, by bundle
+    /// identifier. Paths are relative to `ios/`.
+    public static func entitlementsByBundleID(in root: URL) -> [String: String] {
+        guard let pbx = try? String(contentsOf: root.appendingPathComponent("ios/Runner.xcodeproj/project.pbxproj"), encoding: .utf8) else { return [:] }
+        return entitlementsByBundleID(pbxproj: pbx)
+    }
+
+    /// Each build configuration's `CODE_SIGN_ENTITLEMENTS` paired with its
+    /// `PRODUCT_BUNDLE_IDENTIFIER`; a target that names no file is left out.
+    public static func entitlementsByBundleID(pbxproj: String) -> [String: String] {
+        guard let blocks = try? NSRegularExpression(pattern: #"buildSettings = \{\n(.*?)\n\t*\};"#, options: [.dotMatchesLineSeparators]) else { return [:] }
+        var files: [String: String] = [:]
+        for m in blocks.matches(in: pbxproj, range: NSRange(pbxproj.startIndex..., in: pbxproj)) {
+            guard let body = Range(m.range(at: 1), in: pbxproj).map({ String(pbxproj[$0]) }),
+                  let id = firstMatch(#"(?m)^\s*PRODUCT_BUNDLE_IDENTIFIER = "?([^";\s]+)"?;"#, in: body), !id.contains("$("),
+                  let file = firstMatch(#"(?m)^\s*CODE_SIGN_ENTITLEMENTS = "?([^";\s]+)"?;"#, in: body) else { continue }
+            files[id] = file.replacingOccurrences(of: "$(SRCROOT)/", with: "").replacingOccurrences(of: "$(PROJECT_DIR)/", with: "")
+        }
+        return files
     }
 
     /// Rewrites `version:` in pubspec.yaml, keeping the rest of the file.

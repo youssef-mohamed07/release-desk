@@ -97,19 +97,19 @@ struct LaunchConsole: View {
                         .buttonStyle(.glass).controlSize(.large)
                 }
                 Button { NSWorkspace.shared.activateFileViewerSelecting([run.ipa ?? run.logFile]) } label: {
-                    Label(run.ipa == nil ? "Show log" : (run.plan.platform == .ios ? "Show IPA" : "Show bundle"), systemImage: "folder")
+                    Label(run.ipa == nil ? "Show log" : (run.plan.platform == .ios ? "Show IPA" : run.plan.platform == .macos ? "Show PKG" : "Show bundle"), systemImage: "folder")
                 }
                 .buttonStyle(.glass).controlSize(.large)
                 if run.phase == .failed || run.phase == .cancelled {
                     Button {
                         do { _ = try model.resume(run) } catch { model.alert = error.localizedDescription }
                     } label: {
-                        Label(run.plan.platform == .ios && run.step(.upload).state == .done ? "Resume from Apple processing" : "Try again",
+                        Label(run.plan.platform.isApple && run.step(.upload).state == .done ? "Resume from Apple processing" : "Try again",
                               systemImage: "arrow.clockwise")
                     }
                     .buttonStyle(.glass).controlSize(.large)
                 }
-                if run.phase == .succeeded, run.plan.platform == .ios, !run.plan.rehearsal {
+                if run.phase == .succeeded, run.plan.platform.isApple, !run.plan.rehearsal {
                     Button { model.route = .app(run.plan.app.id); model.pendingReview = run.plan.app.id } label: {
                         Label("Submit to App Store…", systemImage: "checkmark.shield")
                     }

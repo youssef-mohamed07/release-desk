@@ -97,7 +97,7 @@ extension ASCClient {
         return r["data"][0]["attributes"]["seedId"].string
     }
 
-    public func builds(appID: String, limit: Int = 40, number: String? = nil, version: String? = nil) async throws -> [ASCBuild] {
+    public func builds(appID: String, limit: Int = 40, number: String? = nil, version: String? = nil, platform: String? = nil) async throws -> [ASCBuild] {
         var q: [String: String] = [
             "filter[app]": appID,
             "sort": "-uploadedDate",
@@ -112,6 +112,7 @@ extension ASCClient {
         ]
         if let number { q["filter[version]"] = number }
         if let version { q["filter[preReleaseVersion.version]"] = version }
+        if let platform { q["filter[preReleaseVersion.platform]"] = platform }
         let r = try await send("GET", "/v1/builds", query: q)
         let inc = Included(r["included"].array)
         return r["data"].array.map { d in

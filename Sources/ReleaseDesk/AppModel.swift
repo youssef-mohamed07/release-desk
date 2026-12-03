@@ -629,7 +629,7 @@ final class AppModel {
     /// done), or a failed Android release from the start.
     func resume(_ run: ReleaseRun) throws -> ReleaseRun {
         var plan = run.plan
-        let uploaded = run.plan.platform == .ios && run.step(.upload).state == .done
+        let uploaded = run.plan.platform.isApple && run.step(.upload).state == .done
         plan.startAt = uploaded ? .processing : nil
         return try launch(plan)
     }
