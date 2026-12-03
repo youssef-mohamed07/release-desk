@@ -24,6 +24,21 @@ import Testing
     #expect(repo?.projectDir == "mobile")
 }
 
+@Test func iosWorkflowPresignsEachExtensionWithItsEntitlements() {
+    let y = CloudWorkflow.yaml(projectDir: "mobile", recipe: IOSRecipe(), teamID: "ABCDE12345", flutterVersion: nil,
+                               extensionEntitlements: ["com.example.app.widget": "Widget/Widget.entitlements"])
+    #expect(y.contains(#"com.example.app.widget) echo "ios/Widget/Widget.entitlements" ;;"#))
+    #expect(y.contains(#"codesign -f -s - --entitlements "$ENT" "$f""#))
+    #expect(y.contains(#"[ -n "$ENT" ] && [ ! -f "$ENT" ]"#))
+    #expect(!y.contains("\t"))
+}
+
+@Test func iosWorkflowWithNoExtensionsSignsNoEntitlementsIntoThem() {
+    let y = CloudWorkflow.yaml(projectDir: "mobile", recipe: IOSRecipe(), teamID: "ABCDE12345", flutterVersion: nil)
+    #expect(y.contains(#"ENT=$(entitlements_of "$f")"#))
+    #expect(!y.contains(#") echo ""#))
+}
+
 @Test func androidWorkflowLeavesTheBundle() {
     let y = CloudTarget.android.yaml(projectDir: "mobile", recipe: IOSRecipe(), teamID: nil, flutterVersion: nil)
     #expect(y.contains("runs-on: ubuntu-latest"))

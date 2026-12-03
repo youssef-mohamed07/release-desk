@@ -168,7 +168,8 @@ struct CloudBuildCard: View {
         if repo.projectDir != "." { for _ in repo.projectDir.split(separator: "/") { root.deleteLastPathComponent() } }
         let file = root.appendingPathComponent(".github/workflows/\(target.workflowFile)")
         let yaml = target.yaml(projectDir: repo.projectDir, recipe: link.recipe,
-                               teamID: model.team(ofApp: app.id)?.teamID, flutterVersion: flutterVersion)
+                               teamID: model.team(ofApp: app.id)?.teamID, flutterVersion: flutterVersion,
+                               extensionEntitlements: FlutterProject.entitlementsByBundleID(in: link.url))
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try yaml.write(to: file, atomically: true, encoding: .utf8)

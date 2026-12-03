@@ -51,6 +51,27 @@ public struct FlutterProject: Sendable, Hashable {
                               hasUploadKey: fm.fileExists(atPath: root.appendingPathComponent("android/key.properties").path))
     }
 
+    /// The entitlements file of every target that has one, by bundle
+    /// identifier. Paths are relative to `ios/`.
+    public static func entitlementsByBundleID(in root: URL) -> [String: String] {
+        guard let pbx = try? String(contentsOf: root.appendingPathComponent("ios/Runner.xcodeproj/project.pbxproj"), encoding: .utf8) else { return [:] }
+        return entitlementsByBundleID(pbxproj: pbx)
+    }
+
+    /// Each build configuration's `CODE_SIGN_ENTITLEMENTS` paired with its
+    /// `PRODUCT_BUNDLE_IDENTIFIER`; a target that names no file is left out.
+    public static func entitlementsByBundleID(pbxproj: String) -> [String: String] {
+        guard let blocks = try? NSRegularExpression(pattern: #"buildSettings = \{\n(.*?)\n\t*\};"#, options: [.dotMatchesLineSeparators]) else { return [:] }
+        var files: [String: String] = [:]
+        for m in blocks.matches(in: pbxproj, range: NSRange(pbxproj.startIndex..., in: pbxproj)) {
+            guard let body = Range(m.range(at: 1), in: pbxproj).map({ String(pbxproj[$0]) }),
+                  let id = firstMatch(#"(?m)^\s*PRODUCT_BUNDLE_IDENTIFIER = "?([^";\s]+)"?;"#, in: body), !id.contains("$("),
+                  let file = firstMatch(#"(?m)^\s*CODE_SIGN_ENTITLEMENTS = "?([^";\s]+)"?;"#, in: body) else { continue }
+            files[id] = file.replacingOccurrences(of: "$(SRCROOT)/", with: "").replacingOccurrences(of: "$(PROJECT_DIR)/", with: "")
+        }
+        return files
+    }
+
     /// Rewrites `version:` in pubspec.yaml, keeping the rest of the file.
     public func writeVersion(_ version: String, build: Int) throws {
         let text = try String(contentsOf: pubspec, encoding: .utf8)

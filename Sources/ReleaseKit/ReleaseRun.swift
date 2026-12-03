@@ -521,9 +521,16 @@ public final class ReleaseRun: Identifiable {
                 nested.append(item)
             }
         }
+        // Export signs each bundle with the entitlements its archived signature
+        // carries, so an extension is pre-signed with the file its target names.
+        let entitlements = FlutterProject.entitlementsByBundleID(in: root)
         for (i, item) in nested.enumerated() {
             detail(.sign, "\(i + 1)/\(nested.count + 1) \(item.lastPathComponent)")
-            _ = try await Shell.capture("/usr/bin/codesign", ["-f", "-s", "-", item.path])
+            let isExtension = item.pathExtension == "appex"
+            let id = isExtension ? PreSigning.bundleID(of: item) : nil
+            let args = PreSigning.arguments(for: item, bundleID: id, entitlementsByBundleID: entitlements, projectRoot: root)
+            if let id, let file = entitlements[id] { log("Pre-signed \(item.lastPathComponent) with \(file)") }
+            _ = try await Shell.capture("/usr/bin/codesign", args + [item.path])
             try checkCancelled()
         }
         var args = ["-f", "-s", "-"]
@@ -553,27 +560,26 @@ public final class ReleaseRun: Identifiable {
         self.ipa = ipa
         let size = (try? FileManager.default.attributesOfItem(atPath: ipa.path)[.size] as? Int).flatMap { $0 } ?? 0
         log("\(ipa.lastPathComponent) · \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))", .success)
-        if plan.platform == .ios { await logEntitlements(of: ipa, in: ctx.workDir!) }
+        if plan.platform == .ios { try await checkEntitlements(of: ipa, in: ctx.workDir!) }
         return .done
     }
 
-    private func logEntitlements(of ipa: URL, in work: URL) async {
+    /// Logs what the export signed, and stops the release when an extension
+    /// would ship without an entitlement its target asked for.
+    private func checkEntitlements(of ipa: URL, in work: URL) async throws {
         let unz = work.appendingPathComponent("unzipped")
+        defer { try? FileManager.default.removeItem(at: unz) }
+        let fm = FileManager.default
         guard (try? await Shell.capture("/usr/bin/unzip", ["-o", "-q", ipa.path, "-d", unz.path])) != nil,
-              let app = (try? FileManager.default.contentsOfDirectory(at: unz.appendingPathComponent("Payload"), includingPropertiesForKeys: nil))?.first,
-              let xml = try? await Shell.capture("/usr/bin/codesign", ["-d", "--entitlements", "-", "--xml", app.path]),
-              let start = xml.range(of: "<?xml"),
-              let plist = try? PropertyListSerialization.propertyList(from: Data(xml[start.lowerBound...].utf8), format: nil) as? [String: Any]
-        else { return }
-        let keys = plist.keys.sorted().map { k -> String in
-            let short = k.replacingOccurrences(of: "com.apple.developer.", with: "")
-            if let a = plist[k] as? [Any] { return "\(short) (\(a.count))" }
-            if let s = plist[k] as? String, k == "aps-environment" { return "\(short)=\(s)" }
-            if let b = plist[k] as? Bool { return "\(short)=\(b)" }
-            return short
+              let app = (try? fm.contentsOfDirectory(at: unz.appendingPathComponent("Payload"), includingPropertiesForKeys: nil))?.first else { return }
+        if let signed = await PreSigning.signedSummary(of: app) { log("Signed entitlements: " + signed) }
+        for bundle in PreSigning.extensions(in: app) {
+            if let signed = await PreSigning.signedSummary(of: bundle) { log("Signed entitlements of \(bundle.lastPathComponent): " + signed) }
         }
-        log("Signed entitlements: " + keys.joined(separator: ", "))
-        try? FileManager.default.removeItem(at: unz)
+        let lost = await PreSigning.lostEntitlements(inExtensionsOf: app, entitlementsByBundleID: FlutterProject.entitlementsByBundleID(in: root), projectRoot: root)
+        if !lost.isEmpty {
+            throw ReleaseError.precondition(lost.joined(separator: "\n") + "\nThe export signs a bundle with the entitlements its archived signature carried.")
+        }
     }
 
     private func upload(_ ctx: inout Context) async throws -> StepState {

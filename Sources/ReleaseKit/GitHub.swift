@@ -225,9 +225,11 @@ public enum CloudTarget: String, Sendable, Codable {
     /// The artifact the Android workflow leaves for Release Desk to upload to Play.
     public static let androidArtifact = "release-desk-aab"
 
-    public func yaml(projectDir: String, recipe: IOSRecipe, teamID: String?, flutterVersion: String?) -> String {
+    public func yaml(projectDir: String, recipe: IOSRecipe, teamID: String?, flutterVersion: String?,
+                     extensionEntitlements: [String: String] = [:]) -> String {
         switch self {
-        case .ios: CloudWorkflow.yaml(projectDir: projectDir, recipe: recipe, teamID: teamID, flutterVersion: flutterVersion)
+        case .ios: CloudWorkflow.yaml(projectDir: projectDir, recipe: recipe, teamID: teamID, flutterVersion: flutterVersion,
+                                      extensionEntitlements: extensionEntitlements)
         case .android: CloudWorkflow.androidYAML(projectDir: projectDir, flutterVersion: flutterVersion)
         case .windows: CloudWorkflow.windowsYAML(projectDir: projectDir, flutterVersion: flutterVersion)
         }
@@ -404,8 +406,13 @@ public enum CloudWorkflow {
         """
     }
 
-    public static func yaml(projectDir: String, recipe: IOSRecipe, teamID: String?, flutterVersion: String?) -> String {
+    public static func yaml(projectDir: String, recipe: IOSRecipe, teamID: String?, flutterVersion: String?,
+                            extensionEntitlements: [String: String] = [:]) -> String {
         let flutter = flutterVersion.map { "          flutter-version: \($0)" } ?? "          channel: stable"
+        // An extension is signed with the entitlements its Xcode target names,
+        // found at run time by the bundle identifier in its Info.plist.
+        let entitlementCases = extensionEntitlements.sorted { $0.key < $1.key }
+            .map { "              \($0.key)) echo \"ios/\($0.value)\" ;;" }.joined(separator: "\n")
         return """
         # Written by Release Desk. Builds the iOS app on a GitHub macOS runner,
         # signs it with Apple's cloud signing and uploads it to App Store Connect.
@@ -471,8 +478,16 @@ public enum CloudWorkflow {
               - name: Pre-sign
                 run: |
                   APP=build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app
+                  entitlements_of() {
+                    case "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Info.plist" 2>/dev/null)" in
+        \(entitlementCases)
+                    esac
+                  }
                   for f in "$APP"/Frameworks/*.framework "$APP"/Frameworks/*.dylib "$APP"/PlugIns/*.appex; do
-                    [ -e "$f" ] && codesign -f -s - "$f"
+                    [ -e "$f" ] || continue
+                    ENT=$(entitlements_of "$f")
+                    [ -n "$ENT" ] && [ ! -f "$ENT" ] && { echo "$ENT, named by the Xcode project, is missing for $f" >&2; exit 1; }
+                    if [ -n "$ENT" ] && [ -f "$ENT" ]; then codesign -f -s - --entitlements "$ENT" "$f"; else codesign -f -s - "$f"; fi
                   done
                   if [ -f "\(recipe.entitlements)" ]; then
                     codesign -f -s - --entitlements "\(recipe.entitlements)" "$APP"
