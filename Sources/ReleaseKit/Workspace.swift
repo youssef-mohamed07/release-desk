@@ -155,8 +155,27 @@ public struct IOSRecipe: Codable, Hashable, Sendable {
     /// Android: the track and status used last time.
     public var playTrack: String?
     public var playStatus: String?
+    /// A JSON file of build-time settings (relative to the project folder),
+    /// passed to `flutter build` as `--dart-define-from-file`. Typically
+    /// git-ignored, so it is used by builds on this Mac only.
+    public var dartDefineFile: String?
 
     public init() {}
+}
+
+extension IOSRecipe {
+    /// The `--dart-define-from-file` argument for `flutter build`, or nothing
+    /// when no file is set. Throws when the file is set but missing, so a
+    /// release never ships without the settings it was configured with.
+    public func dartDefineArgs(in root: URL) throws -> [String] {
+        guard let file = dartDefineFile?.trimmingCharacters(in: .whitespacesAndNewlines), !file.isEmpty else { return [] }
+        let url = URL(fileURLWithPath: file, relativeTo: root).standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            throw ReleaseError.precondition("The dart-define file \(file) is not in \(root.path). Create it, or clear the field in the build settings.")
+        }
+        return ["--dart-define-from-file=\(url.path)"]
+    }
 }
 
 public struct RunRecord: Codable, Identifiable, Hashable, Sendable {

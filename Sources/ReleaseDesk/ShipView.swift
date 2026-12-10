@@ -182,6 +182,7 @@ struct ShipComposer: View {
     @State private var commits: [String] = []
     @State private var submitForReview = true
     @State private var writeBuildNumber = true
+    @State private var dartDefineFile = ""
     @State private var rehearsal = false
     @State private var confirming = false
     @State private var launchError: String?
@@ -302,6 +303,7 @@ struct ShipComposer: View {
                 }
             }
             .toggleStyle(.switch)
+            DartDefineField(path: $dartDefineFile, root: project?.root, cloud: onGitHub)
         }
         .card()
     }
@@ -480,6 +482,7 @@ struct ShipComposer: View {
         version = project.version
         build = max(ascMax + 1, project.buildNumber)
         writeBuildNumber = link.recipe.writeBuildNumber
+        dartDefineFile = link.recipe.dartDefineFile ?? ""
         submitForReview = link.recipe.submitForReview
         let remembered = Set(link.recipe.groupIDs).intersection(state.groups.map(\.id))
         selectedGroups = remembered.isEmpty ? Set(state.groups.map(\.id)) : remembered
@@ -501,9 +504,11 @@ struct ShipComposer: View {
             r.groupIDs = ordered.map(\.id)
             r.submitForReview = submitForReview
             r.writeBuildNumber = writeBuildNumber
+            r.dartDefineFile = dartDefineFile.trimmedOrNil
         }
         var recipe = model.workspace.link(for: app.id)?.recipe ?? link.recipe
         recipe.writeBuildNumber = writeBuildNumber
+        recipe.dartDefineFile = dartDefineFile.trimmedOrNil
         var plan = ReleasePlan(app: app, projectRoot: project.root, version: version, build: build, recipe: recipe,
                                teamID: model.team(ofApp: app.id)?.teamID, groups: ordered,
                                whatsNew: notes.notes(in: recipe.locales),
@@ -517,5 +522,53 @@ struct ShipComposer: View {
         } catch {
             launchError = error.localizedDescription
         }
+    }
+}
+
+/// Build settings file passed to `flutter build` as `--dart-define-from-file`.
+struct DartDefineField: View {
+    @Binding var path: String
+    let root: URL?
+    let cloud: Bool
+
+    private var trimmed: String { path.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var missing: Bool {
+        guard !trimmed.isEmpty, let root else { return false }
+        var isDir: ObjCBool = false
+        let url = URL(fileURLWithPath: trimmed, relativeTo: root).standardizedFileURL
+        return !FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) || isDir.boolValue
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Dart define file")
+                Spacer()
+                TextField("none", text: $path)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(maxWidth: 240)
+            }
+            Group {
+                if trimmed.isEmpty {
+                    Text("Optional: a JSON file in the project folder, passed to flutter build as --dart-define-from-file.")
+                } else if missing {
+                    Text("\(trimmed) is not in the project folder; the release stops at Prepare.").foregroundStyle(.orange)
+                } else if cloud {
+                    Text("Used by builds on this Mac only; GitHub builds do not get this file.").foregroundStyle(.orange)
+                } else {
+                    Text("flutter build gets --dart-define-from-file=\(trimmed).")
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+extension String {
+    /// nil when only whitespace, otherwise the trimmed string.
+    var trimmedOrNil: String? {
+        let t = trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
     }
 }
