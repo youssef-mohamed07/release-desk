@@ -270,6 +270,7 @@ struct PlayShipComposer: View {
     @State private var rollout = 0.2
     @State private var notes: [String: String] = [:]
     @State private var writeBuildNumber = true
+    @State private var dartDefineFile = ""
     @State private var rehearsal = false
     @State private var confirming = false
     @State private var launchError: String?
@@ -475,6 +476,7 @@ struct PlayShipComposer: View {
                 }
             }
             .toggleStyle(.switch)
+            DartDefineField(path: $dartDefineFile, root: project?.root, cloud: onGitHub)
         }
         .card()
     }
@@ -536,6 +538,7 @@ struct PlayShipComposer: View {
         version = project.version
         build = max(highest + 1, project.buildNumber)
         writeBuildNumber = link.recipe.writeBuildNumber
+        dartDefineFile = link.recipe.dartDefineFile ?? ""
         track = link.recipe.playTrack ?? "internal"
         status = link.recipe.playStatus ?? "completed"
         notes = Drafts.load(for: app.id)
@@ -549,10 +552,12 @@ struct PlayShipComposer: View {
             r.playTrack = track
             r.playStatus = status
             r.writeBuildNumber = writeBuildNumber
+            r.dartDefineFile = dartDefineFile.trimmedOrNil
             if app.store == .google { r.agcToo = sendsAGC }
         }
         var recipe = model.workspace.link(for: app.id)?.recipe ?? link.recipe
         recipe.writeBuildNumber = writeBuildNumber
+        recipe.dartDefineFile = dartDefineFile.trimmedOrNil
         var plan = ReleasePlan(app: app, projectRoot: project.root, version: version, build: build, recipe: recipe,
                                teamID: nil, groups: [], whatsNew: notes.notes(in: locales),
                                submitForReview: false, rehearsal: rehearsal)

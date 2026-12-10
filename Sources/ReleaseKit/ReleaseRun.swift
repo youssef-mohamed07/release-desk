@@ -387,6 +387,7 @@ public final class ReleaseRun: Identifiable {
            let json = try? JSONDecoder().decode(JSONValue.self, from: Data(flutter[start...].utf8)) {
             log("Flutter \(json["frameworkVersion"].string ?? "?"), Dart \(json["dartSdkVersion"].string ?? "?")")
         }
+        try logDartDefines()
         let xcode = try await Shell.capture("/usr/bin/xcrun", ["xcodebuild", "-version"])
         log(xcode.replacingOccurrences(of: "\n", with: ", "))
 
@@ -429,7 +430,7 @@ public final class ReleaseRun: Identifiable {
 
     private func archive(_ ctx: inout Context) async throws -> StepState {
         detail(.archive, "flutter build ipa")
-        let args = ["build", "ipa", "--release", "--no-codesign", "--build-name", plan.version, "--build-number", "\(plan.build)"]
+        let args = ["build", "ipa", "--release", "--no-codesign", "--build-name", plan.version, "--build-number", "\(plan.build)"] + (try plan.recipe.dartDefineArgs(in: root))
         log("$ flutter \(args.joined(separator: " "))")
         let code = try await Shell.run("flutter", args, cwd: root, onLine: outputHandler(.archive))
         try checkCancelled()
@@ -819,6 +820,7 @@ public final class ReleaseRun: Identifiable {
         if let start = flutter.firstIndex(of: "{"), let json = try? JSONDecoder().decode(JSONValue.self, from: Data(flutter[start...].utf8)) {
             log("Flutter \(json["frameworkVersion"].string ?? "?"), Dart \(json["dartSdkVersion"].string ?? "?")")
         }
+        try logDartDefines()
         var warning: String?
         if !project.hasUploadKey {
             let text = "No android/key.properties: the bundle would be signed with the debug key, which Play refuses."
@@ -836,7 +838,7 @@ public final class ReleaseRun: Identifiable {
 
     private func buildBundle(_ ctx: inout Context) async throws -> StepState {
         detail(.bundle, "flutter build appbundle")
-        let args = ["build", "appbundle", "--release", "--build-name", plan.version, "--build-number", "\(plan.build)"]
+        let args = ["build", "appbundle", "--release", "--build-name", plan.version, "--build-number", "\(plan.build)"] + (try plan.recipe.dartDefineArgs(in: root))
         log("$ flutter \(args.joined(separator: " "))")
         let code = try await Shell.run("flutter", args, cwd: root, onLine: outputHandler(.bundle))
         try checkCancelled()
@@ -918,6 +920,12 @@ public final class ReleaseRun: Identifiable {
         case .phased(let p, let d): log("Submitted \(plan.version) (\(plan.build)) for review, phased to \(Int(p))% over \(d) days", .success)
         }
         return .done
+    }
+
+    /// Fails in Prepare, before anything is built, when the dart-define file is set but missing.
+    private func logDartDefines() throws {
+        guard !(try plan.recipe.dartDefineArgs(in: root)).isEmpty, let file = plan.recipe.dartDefineFile else { return }
+        log("Build settings from \(file) (--dart-define-from-file)")
     }
 
     private func checkCancelled() throws {
