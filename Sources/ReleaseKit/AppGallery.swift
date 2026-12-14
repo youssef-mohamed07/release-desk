@@ -110,14 +110,15 @@ public actor AppGalleryClient {
         }
     }
 
-    /// App IDs and names for package names (50 at a time).
+    /// App IDs and names for package names. One package per request: the
+    /// answer to several does not keep their order and names no package, so
+    /// an id could land on another app.
     public func appIDs(packages: [String]) async throws -> [String: (appID: String, name: String)] {
         var out: [String: (appID: String, name: String)] = [:]
-        for chunk in stride(from: 0, to: packages.count, by: 50).map({ Array(packages[$0..<min($0 + 50, packages.count)]) }) {
-            let r = try await send("GET", "/publish/v2/appid-list", query: ["packageName": chunk.joined(separator: ",")])
-            // The list keeps the order of the request.
-            for (i, item) in r["appids"].array.enumerated() where i < chunk.count {
-                if let id = item["value"].string { out[chunk[i]] = (id, item["key"].string ?? chunk[i]) }
+        for package in packages where out[package] == nil {
+            let r = try await send("GET", "/publish/v2/appid-list", query: ["packageName": package])
+            if let item = r["appids"].array.first, let id = item["value"].string {
+                out[package] = (id, item["key"].string ?? package)
             }
         }
         return out
@@ -197,12 +198,38 @@ public actor AppGalleryClient {
         throw ReleaseError.precondition("AppGallery is still processing the package after 15 minutes.")
     }
 
-    /// Writes What's new for each language (adding the language when needed).
-    public func setWhatsNew(appID: String, notes: [String: String]) async throws {
+    /// Writes What's new into the languages the app already has on
+    /// AppGallery. AppGallery refuses a language update without the app's
+    /// name, so each one carries its listing's name and descriptions as they
+    /// are. A language with no listing there is skipped: adding one needs a
+    /// name and a description in that language.
+    @discardableResult
+    public func setWhatsNew(appID: String, notes: [String: String]) async throws -> (written: [String], skipped: [String]) {
+        let r = try await send("GET", "/publish/v2/app-info", query: ["appId": appID, "releaseType": "1"])
+        let listings = r["languages"].array.filter { $0["lang"].string != nil }
+        var written: [String] = [], skipped: [String] = []
         for (lang, text) in notes.sorted(by: { $0.key < $1.key }) {
-            try await send("PUT", "/publish/v2/app-language-info", query: ["appId": appID, "releaseType": "1"],
-                           body: ["lang": .string(Self.language(lang)), "newFeatures": .string(text)])
+            guard let listing = Self.listing(for: Self.language(lang), in: listings.map { $0["lang"].string! }),
+                  let entry = listings.first(where: { $0["lang"].string == listing }),
+                  !written.contains(listing) else { skipped.append(lang); continue }
+            var body: [String: JSONValue] = ["lang": .string(listing), "newFeatures": .string(text)]
+            for key in ["appName", "appDesc", "briefInfo"] {
+                if let v = entry[key].string, !v.isEmpty { body[key] = .string(v) }
+            }
+            try await send("PUT", "/publish/v2/app-language-info", query: ["appId": appID, "releaseType": "1"], body: .object(body))
+            written.append(listing)
         }
+        return (written, skipped)
+    }
+
+    /// The listing language for a note: the same code (ignoring case and
+    /// _ or -), else the only listing in the same language (en-US → en-GB).
+    static func listing(for lang: String, in listings: [String]) -> String? {
+        func norm(_ s: String) -> String { s.lowercased().replacingOccurrences(of: "_", with: "-") }
+        if let same = listings.first(where: { norm($0) == norm(lang) }) { return same }
+        let base = norm(lang).split(separator: "-").first.map(String.init) ?? norm(lang)
+        let kin = listings.filter { (norm($0).split(separator: "-").first.map(String.init) ?? "") == base }
+        return kin.count == 1 ? kin[0] : nil
     }
 
     /// Sends the version for review. A phased release needs a version released before.

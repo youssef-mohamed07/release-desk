@@ -154,18 +154,17 @@ class AppGalleryClient {
     }
   }
 
-  /// App ids and names for package names (50 at a time).
+  /// App ids and names for package names.
   Future<Map<String, ({String appId, String name})>> appIds(List<String> packages) async {
     final out = <String, ({String appId, String name})>{};
-    for (var start = 0; start < packages.length; start += 50) {
-      final chunk = packages.sublist(start, (start + 50).clamp(0, packages.length));
-      final r = await send('GET', '/publish/v2/appid-list', query: {'packageName': chunk.join(',')});
-      // The list keeps the order of the request.
-      for (final (i, item) in r['appids'].list.indexed) {
-        if (i >= chunk.length) break;
-        final id = item['value'].string;
-        if (id != null) out[chunk[i]] = (appId: id, name: item['key'].string ?? chunk[i]);
-      }
+    // One package per request: the answer to several does not keep their
+    // order and names no package, so an id could land on another app.
+    for (final package in packages) {
+      if (out.containsKey(package)) continue;
+      final r = await send('GET', '/publish/v2/appid-list', query: {'packageName': package});
+      final item = r['appids'].list.firstOrNull;
+      final id = item?['value'].string;
+      if (item != null && id != null) out[package] = (appId: id, name: item['key'].string ?? package);
     }
     return out;
   }
@@ -281,17 +280,45 @@ class AppGalleryClient {
     throw const ReleaseError.precondition('AppGallery is still processing the package after 15 minutes.');
   }
 
-  /// Writes What's new for each language (adding the language when needed).
-  Future<void> setWhatsNew(String appId, Map<String, String> notes) async {
+  /// Writes What's new into the languages the app already has on
+  /// AppGallery. AppGallery refuses a language update without the app's
+  /// name, so each one carries its listing's name and descriptions as they
+  /// are. A language with no listing there is skipped: adding one needs a
+  /// name and a description in that language.
+  Future<({List<String> written, List<String> skipped})> setWhatsNew(String appId, Map<String, String> notes) async {
+    final r = await send('GET', '/publish/v2/app-info', query: {'appId': appId, 'releaseType': '1'});
+    final listings = r['languages'].list.where((l) => l['lang'].string != null).toList();
+    final codes = [for (final l in listings) l['lang'].string!];
+    final written = <String>[], skipped = <String>[];
     final langs = notes.keys.toList()..sort();
     for (final lang in langs) {
-      await send(
-        'PUT',
-        '/publish/v2/app-language-info',
-        query: {'appId': appId, 'releaseType': '1'},
-        body: {'lang': language(lang), 'newFeatures': notes[lang]},
-      );
+      final code = listing(language(lang), codes);
+      if (code == null || written.contains(code)) {
+        skipped.add(lang);
+        continue;
+      }
+      final entry = listings.firstWhere((l) => l['lang'].string == code);
+      final body = <String, Object?>{'lang': code, 'newFeatures': notes[lang]};
+      for (final key in const ['appName', 'appDesc', 'briefInfo']) {
+        final v = entry[key].string;
+        if (v != null && v.isNotEmpty) body[key] = v;
+      }
+      await send('PUT', '/publish/v2/app-language-info', query: {'appId': appId, 'releaseType': '1'}, body: body);
+      written.add(code);
     }
+    return (written: written, skipped: skipped);
+  }
+
+  /// The listing language for a note: the same code (ignoring case and
+  /// _ or -), else the only listing in the same language (en-US → en-GB).
+  static String? listing(String lang, List<String> listings) {
+    String norm(String s) => s.toLowerCase().replaceAll('_', '-');
+    String base(String s) => norm(s).split('-').first;
+    for (final l in listings) {
+      if (norm(l) == norm(lang)) return l;
+    }
+    final kin = listings.where((l) => base(l) == base(lang)).toList();
+    return kin.length == 1 ? kin.single : null;
   }
 
   /// Sends the version for review. A phased release needs a version released before.

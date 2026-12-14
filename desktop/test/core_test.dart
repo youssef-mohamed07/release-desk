@@ -474,22 +474,33 @@ void main() {
         client: MockClient((req) async {
           sent.add(req);
           if (req.url.path.endsWith('/oauth2/v1/token')) return _json({'access_token': 'tok', 'expires_in': 172800});
+          final known = {
+            'com.example.atlas': {'key': 'Atlas Notes', 'value': '101'},
+            'com.example.budget': {'key': 'Pocket Budget', 'value': '102'},
+          };
           return _json({
             'ret': {'code': 0, 'msg': 'success'},
             'appids': [
-              {'key': 'Atlas Notes', 'value': '101'},
-              {'key': 'Pocket Budget', 'value': '102'},
+              for (final p in req.url.queryParameters['packageName']!.split(',').reversed)
+                if (known[p] != null) known[p],
             ],
           });
         }),
       );
-      final ids = await agc.appIds(['com.example.atlas', 'com.example.budget']);
+      // AppGallery answers several packages in its own order, so each is asked alone.
+      final ids = await agc.appIds(['com.example.atlas', 'com.example.budget', 'com.example.gone']);
       expect(ids['com.example.atlas'], (appId: '101', name: 'Atlas Notes'));
-      expect(ids['com.example.budget']?.appId, '102');
-      expect(sent.map((r) => '${r.method} ${r.url.path}'), ['POST /api/oauth2/v1/token', 'GET /api/publish/v2/appid-list']);
+      expect(ids['com.example.budget'], (appId: '102', name: 'Pocket Budget'));
+      expect(ids.containsKey('com.example.gone'), isFalse);
+      expect(sent.map((r) => '${r.method} ${r.url.path}'), [
+        'POST /api/oauth2/v1/token',
+        'GET /api/publish/v2/appid-list',
+        'GET /api/publish/v2/appid-list',
+        'GET /api/publish/v2/appid-list',
+      ]);
       expect(jsonDecode(sent[0].body), {'grant_type': 'client_credentials', 'client_id': '1234567890', 'client_secret': 'k3y'});
       expect(sent[0].headers['Content-Type'], startsWith('application/json'));
-      expect(sent[1].url.queryParameters, {'packageName': 'com.example.atlas,com.example.budget'});
+      expect(sent[1].url.queryParameters, {'packageName': 'com.example.atlas'});
       expect(sent[1].headers['client_id'], '1234567890');
       expect(sent[1].headers['Authorization'], 'Bearer tok');
       // The token is kept for later calls.
@@ -580,13 +591,24 @@ void main() {
                 {'pkgId': 'pkg-9', 'successStatus': ++polls < 2 ? 1 : 0},
               ],
             }),
+            '/api/publish/v2/app-info' => _json({
+              'ret': ok,
+              'appInfo': {'defaultLang': 'ar'},
+              'languages': [
+                {'lang': 'ar', 'appName': 'أطلس', 'appDesc': 'وصف', 'briefInfo': 'مختصر'},
+                {'lang': 'en-GB', 'appName': 'Atlas', 'appDesc': 'Desc'},
+                {'lang': 'he_IL', 'appName': 'אטלס'},
+              ],
+            }),
             _ => _json({'ret': ok}),
           };
         }),
       );
       final logs = <String>[];
       await agc.upload('101', aab, log: logs.add);
-      await agc.setWhatsNew('101', {'iw-IL': 'שיפורים', 'en-US': 'Faster search', 'ar': 'بحث أسرع'});
+      final notes = await agc.setWhatsNew('101', {'iw-IL': 'שיפורים', 'en-US': 'Faster search', 'ar': 'بحث أسرع', 'fr-FR': 'Recherche'});
+      expect(notes.written, ['ar', 'en-GB', 'he_IL']);
+      expect(notes.skipped, ['fr-FR']);
       final now = DateTime.utc(2026, 11, 27, 10);
       await agc.submit('101', const AgcRelease.phased(percent: 10, days: 7), now: now);
       await agc.submit('101', const AgcRelease.afterReview());
@@ -598,6 +620,7 @@ void main() {
         'PUT /api/publish/v2/app-file-info',
         'GET /api/publish/v2/package/compile/status',
         'GET /api/publish/v2/package/compile/status',
+        'GET /api/publish/v2/app-info',
         'PUT /api/publish/v2/app-language-info',
         'PUT /api/publish/v2/app-language-info',
         'PUT /api/publish/v2/app-language-info',
@@ -620,19 +643,21 @@ void main() {
       });
       expect(calls[3].url.queryParameters, {'appId': '101', 'pkgIds': 'pkg-9'});
       expect(logs.last, 'Processed');
-      // What's new, one language at a time, sorted, with Hebrew as AppGallery writes it.
+      // What's new, one language at a time, sorted, into the listings AppGallery has
+      // (en-US goes to its only English one), each with the listing's name, which
+      // AppGallery requires. French has no listing, so it is skipped.
       expect(
-        [for (final r in calls.sublist(5, 8)) jsonDecode(r.body)],
+        [for (final r in calls.sublist(6, 9)) jsonDecode(r.body)],
         [
-          {'lang': 'ar', 'newFeatures': 'بحث أسرع'},
-          {'lang': 'en-US', 'newFeatures': 'Faster search'},
-          {'lang': 'he_IL', 'newFeatures': 'שיפורים'},
+          {'lang': 'ar', 'newFeatures': 'بحث أسرع', 'appName': 'أطلس', 'appDesc': 'وصف', 'briefInfo': 'مختصر'},
+          {'lang': 'en-GB', 'newFeatures': 'Faster search', 'appName': 'Atlas', 'appDesc': 'Desc'},
+          {'lang': 'he_IL', 'newFeatures': 'שיפורים', 'appName': 'אטלס'},
         ],
       );
-      expect(calls[5].url.queryParameters, {'appId': '101', 'releaseType': '1'});
+      expect(calls[6].url.queryParameters, {'appId': '101', 'releaseType': '1'});
       // Phased: release type 3, a window starting in ten minutes, the share with two decimals.
-      expect(calls[8].url.queryParameters, {'appId': '101', 'releaseType': '3'});
-      final phased = jsonDecode(calls[8].body) as Map;
+      expect(calls[9].url.queryParameters, {'appId': '101', 'releaseType': '3'});
+      final phased = jsonDecode(calls[9].body) as Map;
       expect(phased['phasedReleasePercent'], '10.00');
       expect(phased['phasedReleaseDescription'], 'Phased release from Release Desk');
       final time = RegExp(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}$');
@@ -640,8 +665,8 @@ void main() {
       expect(DateTime.parse(phased['phasedReleaseStartTime'] as String), now.add(const Duration(minutes: 10)));
       expect(DateTime.parse(phased['phasedReleaseEndTime'] as String), now.add(const Duration(minutes: 10, days: 7)));
       // After review: no body, only the app.
-      expect(calls[9].url.queryParameters, {'appId': '101'});
-      expect(calls[9].body, isEmpty);
+      expect(calls[10].url.queryParameters, {'appId': '101'});
+      expect(calls[10].body, isEmpty);
     });
 
     test('refuses app bundles over 150 MB', () async {
@@ -660,6 +685,11 @@ void main() {
       expect(AppGalleryClient.language('en-US'), 'en-US');
       expect(AppGalleryClient.language('ar'), 'ar');
       expect(AppGalleryClient.language('iw-IL'), 'he_IL');
+      expect(AppGalleryClient.listing('he_IL', ['ar', 'he_IL']), 'he_IL');
+      expect(AppGalleryClient.listing('EN_us', ['en-US']), 'en-US');
+      expect(AppGalleryClient.listing('en-US', ['ar', 'en-GB']), 'en-GB');
+      expect(AppGalleryClient.listing('en-US', ['en-GB', 'en-AU']), isNull);
+      expect(AppGalleryClient.listing('fr-FR', ['ar']), isNull);
       expect(const AgcApp(appId: '1', package: 'p', name: 'n', releaseState: 4).stateTitle, 'In review');
       expect(const AgcApp(appId: '1', package: 'p', name: 'n', releaseState: 99).stateTitle, 'State 99');
       expect(const AgcApp(appId: '1', package: 'p', name: 'n').stateTitle, 'Unknown');

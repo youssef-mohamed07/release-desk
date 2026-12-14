@@ -908,8 +908,11 @@ public final class ReleaseRun: Identifiable {
         try await appGallery.upload(appID: target.appID, file: file, log: { sink.add(.agcRelease, .info, $0) })
         if !plan.whatsNew.isEmpty {
             detail(.agcRelease, "What's new")
-            try await appGallery.setWhatsNew(appID: target.appID, notes: plan.whatsNew)
-            log("What's new written for \(plan.whatsNew.keys.sorted().joined(separator: ", "))")
+            let r = try await appGallery.setWhatsNew(appID: target.appID, notes: plan.whatsNew)
+            if !r.written.isEmpty { log("What's new written for \(r.written.joined(separator: ", "))") }
+            if !r.skipped.isEmpty {
+                log("No AppGallery listing in \(r.skipped.joined(separator: ", ")); add the language in AppGallery Connect to write What's new there", .warning)
+            }
         }
         detail(.agcRelease, "Submitting for review")
         try await appGallery.submit(appID: target.appID, release: target.release)

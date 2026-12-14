@@ -45,6 +45,11 @@ import Testing
     #expect(AppGalleryClient.language("en-US") == "en-US")
     #expect(AppGalleryClient.language("ar") == "ar")
     #expect(AppGalleryClient.language("iw-IL") == "he_IL")
+    #expect(AppGalleryClient.listing(for: "he_IL", in: ["ar", "he_IL"]) == "he_IL")
+    #expect(AppGalleryClient.listing(for: "EN_us", in: ["en-US"]) == "en-US")
+    #expect(AppGalleryClient.listing(for: "en-US", in: ["ar", "en-GB"]) == "en-GB")
+    #expect(AppGalleryClient.listing(for: "en-US", in: ["en-GB", "en-AU"]) == nil)
+    #expect(AppGalleryClient.listing(for: "fr-FR", in: ["ar"]) == nil)
 }
 
 @Test func jsonValueSettingMakesThePath() {

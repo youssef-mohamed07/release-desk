@@ -831,8 +831,11 @@ class ReleaseRun extends ChangeNotifier {
     await agc.upload(target.appId, File(file), log: (s) => log(s, LogKind.info, StepId.agcRelease), cancel: cancelToken);
     if (plan.whatsNew.isNotEmpty) {
       _detail(StepId.agcRelease, "What's new");
-      await agc.setWhatsNew(target.appId, plan.whatsNew);
-      log("What's new written for ${(plan.whatsNew.keys.toList()..sort()).join(', ')}");
+      final r = await agc.setWhatsNew(target.appId, plan.whatsNew);
+      if (r.written.isNotEmpty) log("What's new written for ${r.written.join(', ')}");
+      if (r.skipped.isNotEmpty) {
+        log("No AppGallery listing in ${r.skipped.join(', ')}; add the language in AppGallery Connect to write What's new there", LogKind.warning);
+      }
     }
     _detail(StepId.agcRelease, 'Submitting for review');
     await agc.submit(target.appId, target.release);
