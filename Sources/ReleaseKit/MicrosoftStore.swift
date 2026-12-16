@@ -144,12 +144,22 @@ public actor MicrosoftStoreClient {
     public func setReleaseNotes(appID: String, submissionID: String, notes: [String: String]) async throws -> [String] {
         var s = try await submission(appID: appID, id: submissionID)
         let languages = Set(s["listings"].dictionary.keys)
+        // A language the Store has no listing in yet starts as a copy of an existing listing
+        // (English when there is one), so its description and images are in the source language.
+        let source = languages.contains("en-us") ? "en-us" : languages.sorted().first
         var lines: [String] = []
         for (lang, text) in notes.sorted(by: { $0.key < $1.key }) {
             let key = lang.lowercased()
-            guard languages.contains(key) else { lines.append("\(key): no listing in this language on the Store, skipped"); continue }
-            s = s.setting(["listings", key, "baseListing", "releaseNotes"], to: .string(text))
-            lines.append("\(key): written")
+            if languages.contains(key) {
+                s = s.setting(["listings", key, "baseListing", "releaseNotes"], to: .string(text))
+                lines.append("\(key): written")
+            } else if let source {
+                let copy = s["listings"][source]
+                s = s.setting(["listings", key], to: copy.setting(["baseListing", "releaseNotes"], to: .string(text)))
+                lines.append("\(key): new listing added as a copy of \(source), written. Translate its description in Partner Center")
+            } else {
+                lines.append("\(key): the submission has no listing to copy, skipped")
+            }
         }
         if lines.contains(where: { $0.hasSuffix("written") }) {
             try await send("PUT", "applications/\(appID)/submissions/\(submissionID)", body: s)

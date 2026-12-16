@@ -19,6 +19,14 @@ public enum StoreLanguages {
         "te-IN", "th", "tr-TR", "uk", "ur", "uz", "vi", "zh-CN", "zh-HK", "zh-TW", "zu",
     ]
 
+    /// Microsoft Store listing languages (Partner Center codes, lowercase).
+    public static let microsoft = [
+        "ar-sa", "bg-bg", "ca-es", "cs-cz", "da-dk", "de-de", "el-gr", "en-au", "en-ca", "en-gb", "en-in", "en-us", "es-es",
+        "es-mx", "et-ee", "fa-ir", "fi-fi", "fr-ca", "fr-fr", "he-il", "hi-in", "hr-hr", "hu-hu", "id-id", "it-it", "ja-jp",
+        "ko-kr", "lt-lt", "lv-lv", "ms-my", "nb-no", "nl-nl", "pl-pl", "pt-br", "pt-pt", "ro-ro", "ru-ru", "sk-sk", "sl-si",
+        "sr-latn-rs", "sv-se", "th-th", "tr-tr", "uk-ua", "ur-pk", "vi-vn", "zh-cn", "zh-tw",
+    ]
+
     /// "Arabic (Saudi Arabia)" for "ar-SA", in English.
     public static func name(_ code: String) -> String {
         let id = code == "iw-IL" ? "he-IL" : code == "fil" ? "fil-PH" : code

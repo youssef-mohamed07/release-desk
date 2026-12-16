@@ -104,7 +104,7 @@ struct LinkProjectPanel: View {
             // A Microsoft Store identity isn't in the Flutter project, so any project with Windows support fits.
             let windows = app.store == .microsoft
             candidates = await Task.detached {
-                ProjectScanner.projects(in: roots).filter { windows ? FileManager.default.fileExists(atPath: $0.root.appendingPathComponent("windows").path) : ($0.iosBundleID == id || $0.androidPackage == id) }
+                ProjectScanner.projects(in: roots).filter { windows ? FileManager.default.fileExists(atPath: $0.root.appendingPathComponent("windows").path) : ($0.iosBundleID == id || $0.macosBundleID == id || $0.androidPackage == id) }
             }.value
             scanning = false
         }
@@ -113,7 +113,7 @@ struct LinkProjectPanel: View {
     private func use(_ url: URL) {
         do {
             let p = try FlutterProject.inspect(url)
-            let builds = [p.iosBundleID, p.androidPackage].compactMap { $0 }
+            let builds = [p.iosBundleID, p.macosBundleID, p.androidPackage].compactMap { $0 }
             if app.store != .microsoft, !builds.isEmpty, !builds.contains(app.bundleID) {
                 error = "That project builds \(builds.joined(separator: " and ")), not \(app.bundleID)."
             } else {
@@ -190,12 +190,15 @@ struct ShipComposer: View {
     @State private var onGitHub = false
     @State private var repo: GitHubRepo?
     @State private var cloudReady = false
+    /// iOS or macOS: which App Store Connect platform this release is for.
+    @State private var platform: Platform = .ios
 
     private var state: AppState { model.apps[app.id] ?? AppState() }
-    private var latest: ASCBuild? { state.builds.first }
-    private var ascMax: Int { state.builds.map(\.numericNumber).max() ?? 0 }
+    private var platformBuilds: [ASCBuild] { state.builds.filter { $0.platform == platform.ascName } }
+    private var latest: ASCBuild? { platformBuilds.first }
+    private var ascMax: Int { platformBuilds.map(\.numericNumber).max() ?? 0 }
     private var groups: [ASCBetaGroup] { state.groups.filter { selectedGroups.contains($0.id) } }
-    private var buildTaken: Bool { state.builds.contains { $0.version == version && $0.numericNumber == build } }
+    private var buildTaken: Bool { platformBuilds.contains { $0.version == version && $0.numericNumber == build } }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -208,7 +211,9 @@ struct ShipComposer: View {
                     HStack(alignment: .top, spacing: 20) {
                         VStack(spacing: 20) {
                             releaseCard
-                            CloudBuildCard(app: app, link: link, target: .ios, onGitHub: $onGitHub, repo: $repo, ready: $cloudReady)
+                            if platform == .ios {
+                                CloudBuildCard(app: app, link: link, target: .ios, onGitHub: $onGitHub, repo: $repo, ready: $cloudReady)
+                            }
                             testersCard
                             optionsCard
                         }
@@ -250,7 +255,7 @@ struct ShipComposer: View {
                 HStack(spacing: 8) {
                     Chip(text: (link.path as NSString).abbreviatingWithTildeInPath, symbol: "folder", mono: true, sensitive: true)
                     if let p = project { Chip(text: "pubspec \(p.version)+\(p.buildNumber)", symbol: "doc.text", mono: true) }
-                    Chip(text: "iOS · TestFlight", symbol: "iphone")
+                    Chip(text: platform == .macos ? "macOS · TestFlight" : "iOS · TestFlight", symbol: platform == .macos ? "desktopcomputer" : "iphone")
                 }
             }
             Spacer()
@@ -268,6 +273,19 @@ struct ShipComposer: View {
     private var releaseCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Release", systemImage: "number").font(.headline)
+            if project?.macosBundleID != nil {
+                Picker("Platform", selection: $platform) {
+                    Text("iOS").tag(Platform.ios)
+                    Text("macOS").tag(Platform.macos)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: platform) { _, new in
+                    if new == .macos { onGitHub = false }
+                    if let project { build = max(ascMax + 1, project.buildNumber) }
+                    model.updateRecipe(appID: app.id) { $0.applePlatform = new == .macos ? "macos" : nil }
+                }
+            }
             HStack(alignment: .bottom, spacing: 18) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Version").font(.caption).foregroundStyle(.secondary)
@@ -289,7 +307,7 @@ struct ShipComposer: View {
                 Spacer()
             }
             if buildTaken {
-                Label("\(version) (\(build)) is already on App Store Connect.", systemImage: "exclamationmark.triangle.fill")
+                Label("\(version) (\(build)) is already on App Store Connect for \(platform == .macos ? "macOS" : "iOS").", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.orange)
             } else if let latest {
                 Text("Last upload: \(latest.version) (\(latest.number)), \(latest.uploaded?.relative ?? "").")
@@ -455,7 +473,7 @@ struct ShipComposer: View {
         let folder = onGitHub ? "on a GitHub macOS runner (\(privacy ? "the repository" : repo?.fullName ?? ""))"
             : (privacy ? "the linked project" : (link.path as NSString).abbreviatingWithTildeInPath)
         if rehearsal {
-            return "Builds \(folder), signs and exports the IPA. Nothing is uploaded."
+            return "Builds \(folder), signs and exports the \(platform == .macos ? "PKG" : "IPA"). Nothing is uploaded."
         }
         var s = "Builds \(folder) and uploads it to App Store Connect."
         if !groups.isEmpty {
@@ -477,6 +495,7 @@ struct ShipComposer: View {
         }
         if model.apps[app.id]?.detailed != true { await model.refresh(appID: app.id) }
         guard let project else { return }
+        platform = link.recipe.applePlatform == "macos" && project.macosBundleID != nil ? .macos : .ios
         version = project.version
         build = max(ascMax + 1, project.buildNumber)
         writeBuildNumber = link.recipe.writeBuildNumber
@@ -508,8 +527,9 @@ struct ShipComposer: View {
                                teamID: model.team(ofApp: app.id)?.teamID, groups: ordered,
                                whatsNew: notes.notes(in: recipe.locales),
                                submitForReview: submitForReview, rehearsal: rehearsal)
+        plan.platform = platform
         plan.appStoreNotes = storeNotes.notes(in: recipe.appStoreLocales ?? recipe.locales)
-        if onGitHub, let repo { plan.cloud = CloudBuild(repo: repo, target: .ios) }
+        if onGitHub, platform == .ios, let repo { plan.cloud = CloudBuild(repo: repo, target: .ios) }
         do {
             _ = try model.launch(plan)
             if !rehearsal { Drafts.clear(for: app.id); Drafts.clear(for: "store." + app.id) }

@@ -10,6 +10,7 @@ public enum StepID: String, CaseIterable, Sendable, Codable {
         switch platform {
         case .ios where cloud: [.prepare, .cloudBuild, .processing, .notes, .storeNotes, .groups, .review, .live]
         case .ios: [.prepare, .archive, .sign, .export, .upload, .processing, .notes, .storeNotes, .groups, .review, .live]
+        case .macos: [.prepare, .archive, .export, .upload, .processing, .notes, .storeNotes, .groups, .review, .live]
         case .android where cloud: [.prepare, .cloudBuild, .playRelease, .agcRelease]
         case .android: [.prepare, .bundle, .checkSigning, .playRelease, .agcRelease]
         case .windows: [.prepare, .cloudBuild, .msSubmit]
@@ -87,7 +88,16 @@ public struct LogLine: Identifiable, Sendable, Hashable {
     public let text: String
 }
 
-public enum Platform: String, Codable, Sendable { case ios, android, windows }
+public enum Platform: String, Codable, Sendable {
+    case ios, android, windows
+    /// A Mac App Store build (App Store Connect platform MAC_OS).
+    case macos
+
+    /// Goes through App Store Connect and TestFlight.
+    public var isApple: Bool { self == .ios || self == .macos }
+    /// The platform name App Store Connect uses.
+    public var ascName: String { self == .macos ? "MAC_OS" : "IOS" }
+}
 
 /// Where a Windows release goes in the Microsoft Store.
 public struct MSTarget: Sendable, Hashable {
@@ -161,6 +171,9 @@ public struct ReleasePlan: Sendable {
     public var submitForReview: Bool
     /// Stops after export: everything local, nothing sent to Apple.
     public var rehearsal: Bool
+    /// After a run that went well, delete the build folders of earlier
+    /// versions and cloud bundles already sent to the stores.
+    public var cleanUp = false
 
     public init(app: ASCApp, projectRoot: URL, version: String, build: Int, recipe: IOSRecipe, teamID: String?,
                 groups: [ASCBetaGroup], whatsNew: [String: String], submitForReview: Bool, rehearsal: Bool) {
@@ -210,6 +223,9 @@ public final class ReleaseRun: Identifiable {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let sink: LogSink
     @ObservationIgnored private var nextLineID = 0
+    /// Folders that runs still in progress use; cleanup leaves them alone.
+    private static var inUse: Set<String> = []
+    @ObservationIgnored private var claimed: Set<String> = []
 
     public init(plan: ReleasePlan, apple: ASCClient? = nil, play: PlayClient? = nil, appGallery: AppGalleryClient? = nil,
                 microsoft: MicrosoftStoreClient? = nil, github: GitHubClient? = nil) {
@@ -311,7 +327,7 @@ public final class ReleaseRun: Identifiable {
         ] : plan.cloud != nil ? [
             (.prepare, prepareCloud), (.cloudBuild, cloudBuild), (.processing, waitForProcessing), (.notes, writeNotes),
             (.storeNotes, writeStoreNotes), (.groups, addToGroups), (.review, submitReview), (.live, waitUntilLive),
-        ] : plan.platform == .ios ? [
+        ] : plan.platform.isApple ? [
             (.prepare, prepare), (.archive, archive), (.sign, preSign), (.export, export),
             (.upload, upload), (.processing, waitForProcessing), (.notes, writeNotes),
             (.storeNotes, writeStoreNotes), (.groups, addToGroups), (.review, submitReview), (.live, waitUntilLive),
@@ -353,17 +369,47 @@ public final class ReleaseRun: Identifiable {
             if let c = current, !step(c).state.isFinished { set(c, .failed("Cancelled")) }
             finish(.cancelled)
         } else {
-            log(plan.rehearsal ? "Rehearsal finished. The \(plan.platform == .ios ? "IPA" : "bundle") is ready at \(ipa?.path ?? "?")." : "Shipped \(plan.app.name) \(plan.version) (\(plan.build)).", .success)
+            if plan.cleanUp { cleanUp() }
+            log(plan.rehearsal ? "Rehearsal finished. The \(plan.platform == .ios ? "IPA" : plan.platform == .macos ? "PKG" : "bundle") is ready at \(ipa?.path ?? "?")." : "Shipped \(plan.app.name) \(plan.version) (\(plan.build)).", .success)
             finish(.succeeded)
         }
     }
 
     private func finish(_ p: Phase) {
+        Self.inUse.subtract(claimed)
+        claimed = []
         phase = p
         finished = Date()
         current = nil
         sink.flushNow()
         onFinish?(self)
+    }
+
+    private func claim(_ dir: URL) {
+        let path = dir.standardizedFileURL.path
+        claimed.insert(path)
+        Self.inUse.insert(path)
+    }
+
+    /// Deletes the build folders of earlier versions of this platform and
+    /// cloud bundles. A rehearsal keeps its own output; a real release keeps
+    /// only its own version folder (a cloud bundle is in the store by now).
+    private func cleanUp() {
+        var busy = Self.inUse.subtracting(claimed)
+        if plan.rehearsal { busy.formUnion(claimed) }
+        var targets = BuildCleanup.cloudBundles(busy: busy)
+        if plan.platform.isApple, plan.cloud == nil {
+            targets += BuildCleanup.oldBuilds(in: root, platform: plan.platform == .macos ? "macos" : "ios",
+                                              keep: "\(plan.version)-\(plan.build)", busy: busy)
+        }
+        guard !targets.isEmpty else { return }
+        let result = BuildCleanup.remove(targets)
+        if let ipa, !FileManager.default.fileExists(atPath: ipa.path) { self.ipa = nil }
+        if !result.removed.isEmpty {
+            let names = result.removed.map(\.lastPathComponent).joined(separator: ", ")
+            log("Cleaned up \(names) · freed \(ByteCountFormatter.string(fromByteCount: result.bytes, countStyle: .file))", .success)
+        }
+        for url in result.failed { log("Could not delete \(url.path)", .warning) }
     }
 
     struct Context {
@@ -379,7 +425,18 @@ public final class ReleaseRun: Identifiable {
     private func prepare(_ ctx: inout Context) async throws -> StepState {
         let project = try FlutterProject.inspect(root, recipe: plan.recipe)
         log("Flutter project \(project.name), pubspec \(project.version)+\(project.buildNumber), bundle \(project.iosBundleID ?? "?")")
-        if let bundle = project.iosBundleID, bundle != plan.app.bundleID {
+        if plan.platform == .macos {
+            guard let bundle = project.macosBundleID else {
+                throw ReleaseError.precondition("This project has no macOS app (macos/Runner/Configs/AppInfo.xcconfig). Run `flutter create --platforms=macos .` first.")
+            }
+            if bundle != plan.app.bundleID {
+                throw ReleaseError.precondition("The project builds \(bundle) on macOS, but the store app is \(plan.app.bundleID).")
+            }
+            let ent = (try? String(contentsOf: root.appendingPathComponent("macos/Runner/Release.entitlements"), encoding: .utf8)) ?? ""
+            guard ent.contains("com.apple.security.app-sandbox") else {
+                throw ReleaseError.precondition("macos/Runner/Release.entitlements has no com.apple.security.app-sandbox. The Mac App Store rejects apps that are not sandboxed; add it set to true.")
+            }
+        } else if let bundle = project.iosBundleID, bundle != plan.app.bundleID {
             throw ReleaseError.precondition("The project builds \(bundle), but the store app is \(plan.app.bundleID).")
         }
         let flutter = try await Shell.capture("flutter", ["--version", "--machine"], cwd: root)
@@ -391,7 +448,7 @@ public final class ReleaseRun: Identifiable {
         log(xcode.replacingOccurrences(of: "\n", with: ", "))
 
         detail(.prepare, "Checking App Store Connect")
-        let existing = try await client.builds(appID: plan.app.id, limit: 5, number: "\(plan.build)", version: plan.version)
+        let existing = try await client.builds(appID: plan.app.id, limit: 5, number: "\(plan.build)", version: plan.version, platform: plan.platform.ascName)
         if !existing.isEmpty {
             throw ReleaseError.precondition("Build \(plan.version) (\(plan.build)) is already on App Store Connect. Pick a higher build number.")
         }
@@ -403,18 +460,19 @@ public final class ReleaseRun: Identifiable {
             log("pubspec.yaml → version: \(plan.version)+\(plan.build)", .success)
         }
 
-        let work = root.appendingPathComponent("build/ios/release-desk/\(plan.version)-\(plan.build)", isDirectory: true)
+        let work = root.appendingPathComponent("build/\(plan.platform == .macos ? "macos" : "ios")/release-desk/\(plan.version)-\(plan.build)", isDirectory: true)
         try? FileManager.default.removeItem(at: work)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        claim(work)
         ctx.workDir = work
 
         let key = client.key
         ctx.keyFile = try key.materialize(in: ctx.keyDir)
 
-        let options = root.appendingPathComponent(plan.recipe.exportOptions)
+        let options = root.appendingPathComponent(plan.platform == .macos ? "macos/ExportOptions.plist" : plan.recipe.exportOptions)
         if FileManager.default.fileExists(atPath: options.path) {
             ctx.exportOptions = options
-            log("Export options: \(plan.recipe.exportOptions)")
+            log("Export options: \(options.lastPathComponent)")
         } else {
             var dict: [String: Any] = ["method": "app-store-connect", "destination": "export", "signingStyle": "automatic",
                                        "uploadSymbols": true, "manageAppVersionAndBuildNumber": false]
@@ -422,12 +480,51 @@ public final class ReleaseRun: Identifiable {
             let generated = work.appendingPathComponent("ExportOptions.plist")
             try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0).write(to: generated)
             ctx.exportOptions = generated
-            log("No \(plan.recipe.exportOptions) in the project; using a generated one (app-store-connect, automatic signing).")
+            log("No ExportOptions.plist for this platform in the project; using a generated one (app-store-connect, automatic signing).")
         }
         return .done
     }
 
+    /// macOS: flutter build (makes the Xcode config), xcodebuild archive, signed later at export.
+    private func archiveMac(_ ctx: inout Context) async throws -> StepState {
+        let key = client.key
+        detail(.archive, "flutter build macos")
+        let args = ["build", "macos", "--release", "--build-name", plan.version, "--build-number", "\(plan.build)"]
+        log("$ flutter \(args.joined(separator: " "))")
+        let code = try await Shell.run("flutter", args, cwd: root, onLine: outputHandler(.archive))
+        try checkCancelled()
+        guard code == 0 else { throw ReleaseError.command("flutter build macos", code: code, tail: "") }
+        let archive = ctx.workDir!.appendingPathComponent("Runner.xcarchive")
+        var xargs = ["xcodebuild", "archive", "-workspace", "macos/Runner.xcworkspace", "-scheme", "Runner", "-configuration", "Release",
+                     "-archivePath", archive.path, "-allowProvisioningUpdates", "-authenticationKeyPath", ctx.keyFile!.path,
+                     "-authenticationKeyID", key.keyID, "-authenticationKeyIssuerID", key.issuerID]
+        if let team = plan.teamID { xargs.append("DEVELOPMENT_TEAM=\(team)") }
+        detail(.archive, "xcodebuild archive")
+        log("$ xcodebuild archive -workspace macos/Runner.xcworkspace -scheme Runner -configuration Release …")
+        let acode = try await Shell.run("/usr/bin/xcrun", xargs, cwd: root, onLine: outputHandler(.archive))
+        try checkCancelled()
+        guard acode == 0 else { throw ReleaseError.command("xcodebuild archive", code: acode, tail: "") }
+        let apps = archive.appendingPathComponent("Products/Applications")
+        guard let app = (try? FileManager.default.contentsOfDirectory(at: apps, includingPropertiesForKeys: nil))?.first(where: { $0.pathExtension == "app" }),
+              let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            throw ReleaseError.precondition("No .app in the archive at \(archive.path)")
+        }
+        let v = plist["CFBundleShortVersionString"] as? String ?? "?"
+        let b = plist["CFBundleVersion"] as? String ?? "?"
+        guard v == plan.version, b == "\(plan.build)" else {
+            throw ReleaseError.precondition("The archive is \(v) (\(b)), expected \(plan.version) (\(plan.build)).")
+        }
+        if plist["LSApplicationCategoryType"] == nil {
+            log("Info.plist has no LSApplicationCategoryType; App Store Connect will refuse the upload without an app category.", .warning)
+        }
+        ctx.archive = archive
+        log("Archive \(v) (\(b)) ready", .success)
+        return .done
+    }
+
     private func archive(_ ctx: inout Context) async throws -> StepState {
+        if plan.platform == .macos { return try await archiveMac(&ctx) }
         detail(.archive, "flutter build ipa")
         let args = ["build", "ipa", "--release", "--no-codesign", "--build-name", plan.version, "--build-number", "\(plan.build)"]
         log("$ flutter \(args.joined(separator: " "))")
@@ -486,13 +583,14 @@ public final class ReleaseRun: Identifiable {
         let code = try await Shell.run("/usr/bin/xcrun", args, cwd: root, onLine: outputHandler(.export))
         try checkCancelled()
         guard code == 0 else { throw ReleaseError.command("xcodebuild -exportArchive", code: code, tail: "") }
-        guard let ipa = (try? FileManager.default.contentsOfDirectory(at: out, includingPropertiesForKeys: nil))?.first(where: { $0.pathExtension == "ipa" }) else {
-            throw ReleaseError.precondition("Export finished but no .ipa in \(out.path)")
+        let wanted = plan.platform == .macos ? "pkg" : "ipa"
+        guard let ipa = (try? FileManager.default.contentsOfDirectory(at: out, includingPropertiesForKeys: nil))?.first(where: { $0.pathExtension == wanted }) else {
+            throw ReleaseError.precondition("Export finished but no .\(wanted) in \(out.path)")
         }
         self.ipa = ipa
         let size = (try? FileManager.default.attributesOfItem(atPath: ipa.path)[.size] as? Int).flatMap { $0 } ?? 0
         log("\(ipa.lastPathComponent) · \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))", .success)
-        await logEntitlements(of: ipa, in: ctx.workDir!)
+        if plan.platform == .ios { await logEntitlements(of: ipa, in: ctx.workDir!) }
         return .done
     }
 
@@ -518,9 +616,9 @@ public final class ReleaseRun: Identifiable {
     private func upload(_ ctx: inout Context) async throws -> StepState {
         let key = client.key
         detail(.upload, ipa!.lastPathComponent)
-        let args = ["altool", "--upload-app", "-f", ipa!.path, "-t", "ios", "--apiKey", key.keyID, "--apiIssuer", key.issuerID,
+        let args = ["altool", "--upload-app", "-f", ipa!.path, "-t", plan.platform == .macos ? "macos" : "ios", "--apiKey", key.keyID, "--apiIssuer", key.issuerID,
                     "--p8-file-path", ctx.keyFile!.path]
-        log("$ xcrun altool --upload-app -f \(ipa!.lastPathComponent) -t ios --apiKey \(key.keyID)")
+        log("$ xcrun altool --upload-app -f \(ipa!.lastPathComponent) -t \(plan.platform == .macos ? "macos" : "ios") --apiKey \(key.keyID)")
         let code = try await Shell.run("/usr/bin/xcrun", args, onLine: outputHandler(.upload))
         try checkCancelled()
         guard code == 0 else { throw ReleaseError.command("altool --upload-app", code: code, tail: "") }
@@ -570,12 +668,12 @@ public final class ReleaseRun: Identifiable {
     private func writeStoreNotes(_ ctx: inout Context) async throws -> StepState {
         let notes = plan.appStoreNotes.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !notes.isEmpty else { return .skipped("No text") }
-        guard try await client.hasShipped(appID: plan.app.id) else {
+        guard try await client.hasShipped(appID: plan.app.id, platform: plan.platform.ascName) else {
             return .skipped("This is the app's first App Store version, which has no What's New")
         }
         let version: ASCVersion
         do {
-            let found = try await client.editableVersion(appID: plan.app.id, version: plan.version)
+            let found = try await client.editableVersion(appID: plan.app.id, version: plan.version, platform: plan.platform.ascName)
             version = found.version
             if found.created { log("Created App Store version \(plan.version)") }
         } catch let e as ReleaseError where e.httpStatus == 409 {
@@ -735,7 +833,8 @@ public final class ReleaseRun: Identifiable {
         }
         if cloud.target == .android {
             detail(.cloudBuild, "Downloading the app bundle")
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ReleaseDesk-aab-\(run.id)")
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(BuildCleanup.cloudBundlePrefix)\(run.id)")
+            claim(dir)
             _ = try await github.downloadArtifact(cloud.repo, runID: run.id, name: CloudTarget.androidArtifact, into: dir)
             guard let aab = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?
                 .compactMap({ $0 as? URL }).first(where: { $0.pathExtension == "aab" }) else {

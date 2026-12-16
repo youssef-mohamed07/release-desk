@@ -12,6 +12,8 @@ struct SubmitReviewSheet: View {
     @Environment(\.privacyMode) private var privacy
 
     @State private var versions: [ASCVersion] = []
+    /// App Store Connect platform of the version being submitted: IOS or MAC_OS.
+    @State private var platform = "IOS"
     @State private var versionID: String?
     @State private var newVersion = ""
     @State private var buildID: String?
@@ -27,11 +29,11 @@ struct SubmitReviewSheet: View {
     @State private var confirm = false
 
     private var state: AppState { model.apps[app.id] ?? AppState() }
-    private var editable: [ASCVersion] { versions.filter { editableVersionStates.contains($0.state) } }
+    private var editable: [ASCVersion] { versions.filter { $0.platform == platform && editableVersionStates.contains($0.state) } }
     private var chosenVersion: ASCVersion? { versions.first { $0.id == versionID } }
     private var versionString: String { chosenVersion?.version ?? newVersion }
     private var builds: [ASCBuild] {
-        state.builds.filter { $0.processingState == "VALID" && !$0.expired }
+        state.builds.filter { $0.platform == platform && $0.processingState == "VALID" && !$0.expired }
     }
 
     var body: some View {
@@ -65,6 +67,16 @@ struct SubmitReviewSheet: View {
 
     private var form: some View {
         Form {
+            if state.builds.contains(where: { $0.platform == "MAC_OS" }) || versions.contains(where: { $0.platform == "MAC_OS" }) {
+                Section("Platform") {
+                    Picker("Platform", selection: $platform) {
+                        Text("iOS").tag("IOS")
+                        Text("macOS").tag("MAC_OS")
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: platform) { _, _ in Task { await reselect() } }
+                }
+            }
             Section("Version") {
                 Picker("Version", selection: $versionID) {
                     ForEach(editable) { v in Text("\(v.version) · \(describeState(v.state).label)").tag(Optional(v.id)) }
@@ -195,8 +207,9 @@ struct SubmitReviewSheet: View {
         guard let c = try? model.client(forApp: app.id) else { return }
         if model.apps[app.id]?.detailed != true { await model.refresh(appID: app.id) }
         versions = (try? await c.versions(appID: app.id)) ?? []
+        if let p = state.builds.first(where: { $0.processingState == "VALID" && !$0.expired })?.platform { platform = p }
         versionID = editable.first?.id
-        if editable.isEmpty, let last = versions.first {
+        if editable.isEmpty, let last = versions.first(where: { $0.platform == platform }) ?? versions.first {
             // Suggest the next patch version.
             var parts = last.version.split(separator: ".").compactMap { Int($0) }
             if parts.isEmpty { parts = [1, 0] }
@@ -204,6 +217,20 @@ struct SubmitReviewSheet: View {
             newVersion = parts.map(String.init).joined(separator: ".")
         }
         buildID = builds.first { normalized($0.version) == normalized(versionString) }?.id
+        await check()
+    }
+
+    /// The platform changed: pick that platform's version and build again.
+    private func reselect() async {
+        versionID = editable.first?.id
+        if editable.isEmpty, let last = versions.first(where: { $0.platform == platform }) {
+            var parts = last.version.split(separator: ".").compactMap { Int($0) }
+            if parts.isEmpty { parts = [1, 0] }
+            parts[parts.count - 1] += 1
+            newVersion = parts.map(String.init).joined(separator: ".")
+        }
+        buildID = builds.first { normalized($0.version) == normalized(versionString) }?.id
+        readiness = nil
         await check()
     }
 
@@ -239,7 +266,7 @@ struct SubmitReviewSheet: View {
         do {
             var vid = versionID
             if vid == nil {
-                let v = try await c.createVersion(appID: app.id, version: newVersion)
+                let v = try await c.createVersion(appID: app.id, version: newVersion, platform: platform)
                 vid = v.id
                 progress.append("Created version \(v.version)")
             }
@@ -252,7 +279,7 @@ struct SubmitReviewSheet: View {
             if !whatsNew.isEmpty { progress.append("Wrote What's New") }
             try await c.setReleaseType(versionID: vid, afterApproval ? "AFTER_APPROVAL" : "MANUAL")
             progress.append(afterApproval ? "Releases after approval" : "Waits for you after approval")
-            done = try await c.submitForReview(appID: app.id, versionID: vid)
+            done = try await c.submitForReview(appID: app.id, versionID: vid, platform: platform)
             await model.refresh(appID: app.id)
         } catch {
             self.error = error.localizedDescription

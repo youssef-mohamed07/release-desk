@@ -56,10 +56,10 @@ struct WindowsShipComposer: View {
                         }
                         .frame(width: 420)
                         NotesEditor(title: "What's new", symbol: "text.bubble.fill", limit: 1500,
-                                    available: listingLanguages.isEmpty ? StoreLanguages.play.map { $0.lowercased() } : listingLanguages,
+                                    available: Array(Set(StoreLanguages.microsoft + listingLanguages)),
                                     locales: Binding(get: { locales }, set: { v in model.updateRecipe(appID: app.id) { $0.msLocales = v } }),
                                     notes: $notes,
-                                    footer: "Written into the new submission before it goes to certification, only in languages the Store listing already has.")
+                                    footer: "Written into the new submission before it goes to certification. A language the listing does not have yet is added as a copy of the English listing (description and images stay in English until you translate them in Partner Center).")
                     }
                 }
                 .padding(.horizontal, 32).padding(.top, 26).padding(.bottom, 120)

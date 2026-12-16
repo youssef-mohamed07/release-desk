@@ -35,6 +35,8 @@ struct ReleaseDeskApp: App {
                 Button("Refresh") { Task { await model.refreshAll() } }.keyboardShortcut("r")
                 Button("Overview") { model.route = .overview }.keyboardShortcut("1")
                 Button("Activity") { model.route = .activity }.keyboardShortcut("2")
+                Divider()
+                Toggle("Delete Old Builds After Shipping", isOn: Binding(get: { model.cleanBuilds }, set: { model.cleanBuilds = $0 }))
             }
         }
 
